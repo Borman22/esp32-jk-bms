@@ -182,8 +182,6 @@ static void stats_task(void *arg)
             save_u32(NVS_KEY_HEAD, s_head);
             xSemaphoreGive(s_mux);
             last_act_up = up; last_act_mah = d.cap_remain; last_ckpt = up;
-            ESP_LOGI(TAG, "%s started at %.2f Ah",
-                     active == STATS_TYPE_CHARGE ? "Charge" : "Discharge", d.cap_remain / 1000.0);
             continue;
         }
 

@@ -436,8 +436,8 @@ function loadStats() {
                  : r.s === 2 ? ' <span class="neg" title="Питание пропало во время сессии">⚠</span>' : '';
       return `<tr><td class="${r.t === 2 ? 'pos' : 'neg'}">${r.t === 2 ? 'Заряд' : 'Разряд'}${note}</td>` +
              `<td>${fmtStatsTime(r)}</td><td>${fmtDur(r.dur)}</td>` +
-             `<td>${fmt(r.a0 / 1000, 2)}</td><td>${fmt(r.a1 / 1000, 2)}</td>` +
-             `<td class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${fmt(delta, 2)}</td></tr>`;
+             `<td>${fmt(r.a0 / 1000, 3)}</td><td>${fmt(r.a1 / 1000, 3)}</td>` +
+             `<td class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${fmt(delta, 3)}</td></tr>`;
     });
     document.getElementById('stats-body').innerHTML = rows.join('');
     document.getElementById('stats-table').style.display = rows.length ? '' : 'none';
