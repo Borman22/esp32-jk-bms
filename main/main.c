@@ -86,7 +86,8 @@ void app_main(void)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     gpio_config(&boot_io);
-    xTaskCreate(boot_monitor_task, "boot_btn", 2048, NULL, 3, NULL);
+    /* Стек с запасом: задача пишет в NVS при сбросе настроек и в обработчиках выключения */
+    xTaskCreate(boot_monitor_task, "boot_btn", 3072, NULL, 3, NULL);
 
     /* Подключиться к WiFi или поднять AP для первоначальной настройки */
     wifi_manager_init();

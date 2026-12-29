@@ -6,6 +6,7 @@
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -39,6 +40,7 @@ static stats_rec_t       s_recs[STATS_MAX];
 static uint32_t          s_head;
 static uint32_t          s_boot;             /* номер текущей загрузки */
 static bool              s_unstamped;        /* есть записи этой загрузки без ts_start */
+static bool              s_resume;           /* продолжить сессию, прерванную плановой перезагрузкой */
 
 /* ── NVS ──────────────────────────────────────────────────────────────────── */
 
@@ -79,6 +81,22 @@ static void load_all(void)
     nvs_close(h);
 }
 
+/*
+ * Вызывается из esp_restart() (OTA, перезагрузка из веба, сброс кнопкой BOOT, откат VPN):
+ * сохраняет идущую сессию, иначе пропало бы всё после последнего чекпоинта.
+ * state остаётся ACTIVE — после загрузки stats_init() продолжит эту сессию.
+ * Ожидание мьютекса ограничено, чтобы не подвесить перезагрузку.
+ */
+static void flush_on_restart(void)
+{
+    if (xSemaphoreTake(s_mux, pdMS_TO_TICKS(500)) != pdTRUE) return;
+    if (s_head > 0) {
+        uint32_t slot = (s_head - 1) % STATS_MAX;
+        if (s_recs[slot].type && s_recs[slot].state == STATS_STATE_ACTIVE) save_rec(slot);
+    }
+    xSemaphoreGive(s_mux);
+}
+
 /* ── Время ────────────────────────────────────────────────────────────────── */
 
 static uint32_t uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000LL); }
@@ -114,15 +132,6 @@ static void stamp_current_boot(void)
 
 /* ── Детектор сессий ──────────────────────────────────────────────────────── */
 
-/* Одна строка в обычный лог при завершении сессии (она же попадёт на вкладку «Логи») */
-static void log_session(const char *what, const stats_rec_t *r)
-{
-    ESP_LOGI(TAG, "%s: %u:%02u:%02u, %.2f -> %.2f Ah (%+.2f Ah)", what,
-             (unsigned)(r->dur_s / 3600), (unsigned)(r->dur_s / 60 % 60), (unsigned)(r->dur_s % 60),
-             r->mah_start / 1000.0, r->mah_end / 1000.0,
-             ((double)r->mah_end - (double)r->mah_start) / 1000.0);
-}
-
 /*
  * Детектор сессий, шаг раз в секунду. Два состояния:
  *   active == 0 — сессии нет; ждём, пока ток START_HOLD_S секунд подряд будет
@@ -142,6 +151,18 @@ static void stats_task(void *arg)
     uint32_t last_act_up = 0;   /* uptime последней секунды, когда ток ещё шёл */
     uint32_t last_act_mah = 0;  /* cap_remain в тот же момент */
     uint32_t last_ckpt = 0;     /* uptime последнего сохранения в NVS */
+    uint32_t base_up = 0;       /* от этого uptime считается длительность */
+
+    if (s_resume) {
+        /* Дальше это обычная идущая сессия: если ток пропал или сменил направление,
+         * она завершится через END_HOLD_S с прежними длительностью и mah_end */
+        slot = (s_head - 1) % STATS_MAX;
+        active = s_recs[slot].type;
+        /* uptime начался заново: беззнаковое переполнение даёт dur = прежняя + uptime */
+        base_up = 0u - s_recs[slot].dur_s;
+        last_act_mah = s_recs[slot].mah_end;
+        last_ckpt = uptime_s();
+    }
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -173,6 +194,7 @@ static void stats_task(void *arg)
             r->boot      = s_boot;
             r->up_start  = up > START_HOLD_S ? up - START_HOLD_S : 0;
             r->mah_start = r->mah_end = d.cap_remain;
+            base_up = r->up_start;
             if (stats_clock_synced()) r->ts_start = (uint32_t)time(NULL) - START_HOLD_S;
             else                      s_unstamped = true;
             /* Сначала запись, потом head: при сбое между ними запись просто будет
@@ -192,7 +214,7 @@ static void stats_task(void *arg)
             last_act_up = up; last_act_mah = d.cap_remain;
             /* RAM обновляем каждую секунду (вкладка видит живую сессию), в NVS — редко */
             xSemaphoreTake(s_mux, portMAX_DELAY);
-            s_recs[slot].dur_s   = last_act_up - s_recs[slot].up_start;
+            s_recs[slot].dur_s   = last_act_up - base_up;
             s_recs[slot].mah_end = last_act_mah;
             xSemaphoreGive(s_mux);
         } else {
@@ -209,10 +231,7 @@ static void stats_task(void *arg)
             save_rec(slot);  /* чекпоинт: если питание пропадёт, потеряем не больше CHECKPOINT_S */
             xSemaphoreGive(s_mux);
             last_ckpt = up;
-            if (ending) {
-                log_session(active == STATS_TYPE_CHARGE ? "Charge ended" : "Discharge ended", &s_recs[slot]);
-                active = 0;
-            }
+            if (ending) active = 0;
         }
     }
 }
@@ -243,17 +262,23 @@ void stats_init(void)
     save_u32(NVS_KEY_BOOT, s_boot);
 
     /*
-     * Если последняя запись всё ещё «идёт», значит прошлая загрузка оборвалась
-     * посреди сессии (пропало питание). Закрыть её штатно было некому — помечаем.
+     * Последняя запись всё ещё «идёт» — прошлая загрузка кончилась посреди сессии.
+     * После esp_restart() (пауза меньше минуты) продолжаем её. После пропадания
+     * питания или сбоя неизвестно, что было с батареей, — помечаем прерванной.
      * Открытой может быть только последняя запись: следующая не начинается,
      * пока не закончится предыдущая.
      */
     if (s_head > 0) {
         uint32_t slot = (s_head - 1) % STATS_MAX;
         if (s_recs[slot].type && s_recs[slot].state == STATS_STATE_ACTIVE) {
-            s_recs[slot].state = STATS_STATE_INTERRUPTED;
-            save_rec(slot);
-            ESP_LOGW(TAG, "Previous session was interrupted by power loss");
+            if (esp_reset_reason() == ESP_RST_SW) {
+                s_resume = true;
+                ESP_LOGI(TAG, "Resuming session after restart");
+            } else {
+                s_recs[slot].state = STATS_STATE_INTERRUPTED;
+                save_rec(slot);
+                ESP_LOGW(TAG, "Previous session was interrupted by power loss");
+            }
         }
     }
 
@@ -264,6 +289,7 @@ void stats_init(void)
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     esp_netif_sntp_init(&sntp);
 
+    ESP_ERROR_CHECK(esp_register_shutdown_handler(flush_on_restart));
     xTaskCreate(stats_task, "stats", 3072, NULL, 3, NULL);
     ESP_LOGI(TAG, "Boot #%u, %u sessions in journal", (unsigned)s_boot,
              (unsigned)(s_head < STATS_MAX ? s_head : STATS_MAX));

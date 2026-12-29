@@ -22,14 +22,23 @@ body { font-family: monospace; background: #0d1117; color: #c9d1d9; padding: 16p
 @media (max-width: 360px) { .tab { padding: 8px 6px; font-size: 0.85em; } }
 .page { display: none; }
 .page.active { display: block; }
+/* Окно лога до низа экрана: вычитаются вкладки, заголовок, галочка и отступы.
+ * dvh учитывает панели мобильного браузера, vh — для старых браузеров */
+#log-out { height: calc(100vh - 175px); height: calc(100dvh - 175px); min-height: 160px; }
+/* Свёрнутые блоки настроек */
+summary.section-title { cursor: pointer; margin-bottom: 0; }
+details[open] > summary.section-title { margin-bottom: 8px; }
 
 /* Карточки */
 .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px; margin-bottom: 10px; }
-/* Статистика: на узком экране таблица из шести колонок не помещается, и раньше она вылезала за рамку.
+/* Статистика: на узком экране таблица из пяти колонок не помещается, и раньше она вылезала за рамку.
  * fit-content растит рамку до самой узкой раскладки таблицы (страница в этом случае прокручивается
  * вбок), а min-width держит ширину колонки там, где таблица и так помещается. Подсказка под таблицей
  * при этом переносится внутри рамки: fit-content не берёт её длину в одну строку. */
 #page-stats .card { width: -moz-fit-content; width: fit-content; min-width: 100%; }
+/* Строка сессии должна помещаться в одну строку на телефоне, держащемся вертикально */
+#stats-table th, #stats-table td { white-space: nowrap; padding-left: 3px; padding-right: 3px; }
+@media (max-width: 480px) { #stats-table { font-size: 0.8em; } }
 .big  { font-size: 2.4em; font-weight: bold; }
 .soc  { color: #3fb950; }
 .vbat { color: #58a6ff; margin-left: 16px; }
@@ -43,7 +52,8 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 
 /* Мелкие блоки в ряд */
 .row2      { display: flex; gap: 10px; flex-wrap: wrap; }
-.row2 .card { flex: 1; min-width: 160px; }
+.row2 .card { flex: 1; min-width: 160px; margin-bottom: 0; }
+#page-monitor .row2 { margin-bottom: 10px; } /* зазор между рядами даёт gap, а под блоком — как у остальных карточек */
 .label { color: #8b949e; font-size: 0.85em; }
 .val   { font-size: 1.15em; margin-top: 2px; }
 .pos   { color: #3fb950; }
@@ -118,7 +128,7 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       <table>
         <tr><th>#</th><th>Напряжение</th><th>Сопротивление</th></tr>
         <tbody id="cells"></tbody>
-        <tr><td style="color:#8b949e">avg</td><td id="vavg">--</td><td></td></tr>
+        <tr><td style="color:#8b949e">avg</td><td id="vavg">--</td><td id="vdelta">--</td></tr>
       </table>
     </div>
 
@@ -130,6 +140,16 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       <div class="card">
         <div class="label">Мощность</div>
         <div class="val" id="power">--</div>
+      </div>
+      <div class="card" style="position:relative">
+        <div class="label" id="eta-label">Прогноз</div>
+        <div class="val" id="eta">--</div>
+        <!-- Крупная ∞ в покое: рисунком под подписью, по левому краю, как и время; высота карточки не меняется -->
+        <svg id="eta-inf" viewBox="0 0 100 50" preserveAspectRatio="xMinYMid meet" aria-label="∞"
+             style="display:none;position:absolute;left:14px;top:34px;width:25%;height:20px">
+          <path fill="none" stroke="currentColor" stroke-width="9"
+                d="M50 25C40 11 33 7 24 7C13 7 5 15 5 25S13 43 24 43C33 43 40 39 50 25C60 11 67 7 76 7C87 7 95 15 95 25S87 43 76 43C67 43 60 39 50 25Z"/>
+        </svg>
       </div>
       <div class="card">
         <div class="label">Ёмкость</div>
@@ -162,8 +182,8 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 <!-- ═══════════════════════ ВКЛАДКА: НАСТРОЙКИ ════════════════════════════ -->
 <div id="page-settings" class="page">
 
-  <div class="card">
-    <div class="section-title">WiFi</div>
+  <details class="card">
+    <summary class="section-title">WiFi</summary>
     <div class="field">
       <label>Сеть (SSID)</label>
       <input type="text" id="wifi_ssid" placeholder="Название сети">
@@ -178,10 +198,10 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
     </div>
     <button class="btn danger sm" onclick="clearWifi()" style="margin-top:8px">Отключиться от WiFi</button>
     <div class="hint">Устройство перейдёт в режим точки доступа после перезагрузки</div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="section-title">BMS</div>
+  <details class="card">
+    <summary class="section-title">BMS</summary>
     <div class="field">
       <label>MAC-адрес BMS</label>
       <input type="text" id="bms_mac" placeholder="c8:47:80:14:a9:dc">
@@ -190,10 +210,10 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       </select>
       <div class="hint">Формат: AA:BB:CC:DD:EE:FF (строчными буквами) · JK BMS отмечены ★ и показаны первыми</div>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="section-title">Управление зарядкой</div>
+  <details class="card">
+    <summary class="section-title">Управление зарядкой</summary>
     <div class="row2">
       <div class="field" style="flex:1">
         <label>Начинать зарядку при SoC ≤ (%)</label>
@@ -220,10 +240,7 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       <label>Стоп: суммарное напряжение ≥ (мВ)</label>
       <input type="number" id="pack_stop_mv" min="10000" max="20000">
     </div>
-  </div>
-
-  <div class="card">
-    <div class="section-title">GPIO зарядника</div>
+    <div class="section-title" style="margin-top:8px">GPIO зарядника</div>
     <div class="row2">
       <div class="field" style="flex:1">
         <label>Номер пина</label>
@@ -249,15 +266,10 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
         <div class="hint">Снять флаг, если реле включается нулём</div>
       </div>
     </div>
-  </div>
+  </details>
 
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-    <button class="btn" onclick="saveSettings()">Сохранить</button>
-    <span id="save-msg"></span>
-  </div>
-
-  <div class="card">
-    <div class="section-title">Доступ</div>
+  <details class="card">
+    <summary class="section-title">Авторизация</summary>
     <div class="field">
       <div class="checkbox-row">
         <input type="checkbox" id="auth_enabled" onchange="toggleAuth(this.checked)">
@@ -276,10 +288,11 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
         <input type="password" id="auth_pass" placeholder="Оставьте пустым, чтобы не менять">
       </div>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="section-title">VPN (WireGuard)</div>
+  <!-- Любая правка в блоке помечает VPN изменённым: только тогда «Сохранить» отправит /api/wg -->
+  <details class="card" id="wg-block" oninput="wgDirty = true">
+    <summary class="section-title">VPN (WireGuard)</summary>
     <div style="margin-bottom:10px">
       Состояние: <b id="wg-state">--</b>
       <span id="wg-info" class="hint" style="margin-left:6px"></span>
@@ -323,7 +336,6 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       <div class="hint">25 с держит открытым NAT у провайдера. Без keepalive туннель извне недоступен.</div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      <button class="btn" onclick="saveWg()">Сохранить VPN</button>
       <button class="btn danger" onclick="clearWg()">Отключить VPN</button>
       <span id="wg-msg"></span>
     </div>
@@ -331,15 +343,10 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       Настройки туннеля применяются после перезагрузки. Когда VPN работает, эта страница
       доступна и по адресу устройства в туннеле.
     </div>
-  </div>
+  </details>
 
-  <div class="card" style="border-color:#da363344">
-    <div class="section-title" style="color:#f85149">Опасная зона</div>
-    <div style="margin-bottom:16px">
-      <button class="btn danger" onclick="restartDevice()">Перезагрузить устройство</button>
-      <div class="hint" style="margin-top:6px">Необходимо для применения настроек WiFi</div>
-    </div>
-    <div class="section-title" style="color:#f85149">Обновление прошивки (OTA)</div>
+  <details class="card" style="border-color:#da363344">
+    <summary class="section-title" style="color:#f85149">Обновление прошивки (OTA)</summary>
     <div class="field">
       <label>Файл прошивки (.bin)</label>
       <input type="file" id="ota-file" accept=".bin" onchange="otaFileChosen(this)">
@@ -356,6 +363,12 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
     <div class="hint" style="margin-top:8px">
       Не отключайте питание во время прошивки. После загрузки устройство перезагрузится автоматически.
     </div>
+  </details>
+
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px">
+    <button class="btn" id="btn-save" onclick="saveSettings()">Сохранить</button>
+    <button class="btn danger" onclick="restartDevice()">Перезагрузить</button>
+    <span id="save-msg"></span>
   </div>
 
 </div>
@@ -365,8 +378,15 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
   <div class="card">
     <div class="section-title">Сессии разряда и заряда</div>
     <div id="stats-empty" class="hint">Нет данных</div>
+    <div class="checkbox-row" style="margin-bottom:8px">
+      <input type="checkbox" id="stats-hide" onchange="toggleShort()">
+      <label for="stats-hide" class="label">Скрывать сессии меньше</label>
+      <input type="text" inputmode="decimal" id="stats-min" onchange="toggleShort()"
+             style="width:5em;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;font-family:monospace;padding:3px 8px">
+      <span class="label">Ач</span>
+    </div>
     <table id="stats-table" style="display:none">
-      <thead><tr><th>Тип</th><th>Начало</th><th>Длит.</th><th>Было, Ач</th><th>Стало, Ач</th><th>Δ, Ач</th></tr></thead>
+      <thead><tr><th>Тип</th><th>Начало</th><th>Длит.</th><th>Было, Ач</th><th>Δ, Ач</th></tr></thead>
       <tbody id="stats-body"></tbody>
     </table>
     <div class="hint" style="margin-top:8px">
@@ -383,7 +403,11 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       <span class="section-title" style="margin:0">Журнал устройства</span>
       <button class="btn sm" onclick="clearLogDisplay()">Очистить</button>
     </div>
-    <pre id="log-out" style="font-size:0.78em;max-height:60vh;overflow-y:auto;white-space:pre-wrap;word-break:break-all;color:#8b949e;background:#0d1117;padding:8px;border-radius:4px;min-height:80px">Нет данных</pre>
+    <div class="checkbox-row" style="margin-bottom:8px">
+      <input type="checkbox" id="log-wrap" onchange="toggleLogWrap()">
+      <label for="log-wrap" class="label">Переносить строки</label>
+    </div>
+    <pre id="log-out" style="font-size:0.78em;overflow:auto;white-space:pre;color:#8b949e;background:#0d1117;padding:8px;border-radius:4px">Нет данных</pre>
   </div>
 </div>
 
@@ -421,23 +445,40 @@ function fmtDur(s) {
 function fmtStatsTime(r) {
   if (r.ts) {
     const d = new Date(r.ts * 1000), p = n => String(n).padStart(2, '0');
-    return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    return `${p(d.getDate())}.${p(d.getMonth()+1)}&nbsp;&nbsp;${p(d.getHours())}:${p(d.getMinutes())}`;
   }
   return `загрузка №${r.boot}, +${fmtDur(r.up)}`;
+}
+
+/* Порог из поля ввода в мАч; принимает и запятую, и точку. Непонятный ввод → 0,5 Ач */
+function statsMinMah() {
+  const v = parseFloat(document.getElementById('stats-min').value.replace(',', '.'));
+  return v >= 0 ? Math.round(v * 1000) : 500;
+}
+
+/* Галочку и порог запоминает браузер; по умолчанию мелкие сессии скрыты */
+document.getElementById('stats-hide').checked = localStorage.getItem('statsHide') !== '0';
+document.getElementById('stats-min').value = localStorage.getItem('statsMin') || '0,5';
+function toggleShort() {
+  localStorage.setItem('statsMin', document.getElementById('stats-min').value);
+  localStorage.setItem('statsHide', document.getElementById('stats-hide').checked ? '1' : '0');
+  loadStats();
 }
 
 /* Таблица сессий. s: 0 — идёт, 1 — завершена, 2 — оборвана пропаданием питания;
  * t: 1 — разряд, 2 — заряд; a0/a1 — ёмкость в мАч в начале/конце. */
 function loadStats() {
   fetch('/api/stats').then(r => r.json()).then(data => {
-    const rows = data.items.map(r => {
+    /* Идущую сессию не скрываем: она ещё не успела набрать ёмкость */
+    const hide = document.getElementById('stats-hide').checked, min = statsMinMah();
+    const rows = data.items.filter(r => !hide || r.s === 0 || Math.abs(r.a1 - r.a0) >= min).map(r => {
       const delta = (r.a1 - r.a0) / 1000;
-      const note = r.s === 0 ? ' <span class="label">(идёт)</span>'
+      const note = r.s === 0 ? ' <span class="label" title="Сессия идёт">▶</span>'
                  : r.s === 2 ? ' <span class="neg" title="Питание пропало во время сессии">⚠</span>' : '';
       return `<tr><td class="${r.t === 2 ? 'pos' : 'neg'}">${r.t === 2 ? 'Заряд' : 'Разряд'}${note}</td>` +
              `<td>${fmtStatsTime(r)}</td><td>${fmtDur(r.dur)}</td>` +
-             `<td>${fmt(r.a0 / 1000, 3)}</td><td>${fmt(r.a1 / 1000, 3)}</td>` +
-             `<td class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${fmt(delta, 3)}</td></tr>`;
+             `<td>${fmt(r.a0 / 1000, 1)}</td>` +
+             `<td class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${fmt(delta, 1)}</td></tr>`;
     });
     document.getElementById('stats-body').innerHTML = rows.join('');
     document.getElementById('stats-table').style.display = rows.length ? '' : 'none';
@@ -453,6 +494,28 @@ fetch('/api/time', {method: 'POST', headers: {'Content-Type': 'application/json'
 /* ─── SSE: получение данных BMS в реальном времени ────────────────────── */
 
 function fmt(v, d) { return v.toFixed(d); }
+
+/*
+ * Время до полного заряда или разряда при неизменном токе: мАч / мА = часы.
+ * Токи меньше 100 мА считаются покоем (тот же порог, что у конца сессии в stats.c):
+ * вместо времени показывается ∞. Цвета — как у тока: заряд зелёный, разряд красный.
+ */
+function updateForecast(d) {
+  let label = 'Прогноз', text = '\u00a0', color = '';   /* в покое вместо текста рисунок ∞ */
+  if (Math.abs(d.current) >= 100) {
+    const charging = d.current > 0;
+    const left = charging ? Math.max(d.cap_full - d.cap_remain, 0) : d.cap_remain;
+    const sec = Math.round(left / Math.abs(d.current) * 3600);
+    const pad = n => String(n).padStart(2, '0');
+    label = charging ? 'До полного заряда' : 'До разряда';
+    color = charging ? ' pos' : ' neg';
+    text = pad(Math.floor(sec / 3600)) + ':' + pad(Math.floor(sec / 60) % 60) + ':' + pad(sec % 60);
+  }
+  document.getElementById('eta-label').textContent = label;
+  document.getElementById('eta').textContent = text;
+  document.getElementById('eta-inf').style.display = Math.abs(d.current) < 100 ? '' : 'none';
+  document.getElementById('eta').className = 'val' + color;
+}
 
 /*
  * Отрисовать снимок BMS (JSON из SSE или /api/data). Единицы с устройства:
@@ -479,6 +542,8 @@ function applyData(data) {
   /* Подсветка мин/макс ячеек */
   const active = d.cell_voltages.filter(v => v > 0);
   const minV = Math.min(...active), maxV = Math.max(...active);
+  /* Разброс ячеек: самая заряженная минус самая разряженная, отключённые (0 В) не в счёт */
+  document.getElementById('vdelta').textContent = active.length ? 'ΔU = ' + (maxV - minV) + ' mV' : '--';
   let rows = '';
   d.cell_voltages.forEach((v, i) => {
     if (v === 0) return;
@@ -499,6 +564,8 @@ function applyData(data) {
 
   document.getElementById('cap').textContent =
     fmt(d.cap_remain / 1000, 2) + ' / ' + fmt(d.cap_full / 1000, 2) + ' Ah';
+
+  updateForecast(d);
 
   document.getElementById('temps').innerHTML =
     'T1 '  + fmt(d.temp1/10,1)   + '°C<br>' +
@@ -565,6 +632,7 @@ function loadSettings() {
       document.getElementById('auth_enabled').checked = authOn;
       toggleAuth(authOn);
       document.getElementById('auth_user').value = s.auth_user || '';
+      settingsLoaded = true;
       loadWifiScan(s.wifi_ssid || '');
       loadBleScan(s.bms_mac   || '');
     })
@@ -643,9 +711,15 @@ function loadBleScan(savedMac, retry) {
     });
 }
 
+let settingsLoaded = false;   /* пока форма не заполнена, сохранять нечего: затёрли бы настройки пустотой */
+let wgDirty = false;          /* поля VPN меняли — их надо сохранить отдельным запросом */
+
 /* Отправить всю форму. Пустое числовое поле даёт NaN → в JSON null → на устройстве
- * это порог 0 (условие отключено). Изменение WiFi вступает в силу после перезагрузки. */
+ * это порог 0 (условие отключено). Изменение WiFi вступает в силу после перезагрузки.
+ * Одна кнопка «Сохранить» на всю вкладку: настройки, затем VPN (если меняли). */
 function saveSettings() {
+  const msg = document.getElementById('save-msg');
+  if (!settingsLoaded) { msg.textContent = 'Настройки не загружены'; msg.className = 'err'; return; }
   const body = {
     wifi_ssid:           document.getElementById('wifi_ssid').value,
     wifi_pass:           document.getElementById('wifi_pass').value,
@@ -662,27 +736,42 @@ function saveSettings() {
     auth_pass:    document.getElementById('auth_pass').value,
   };
 
-  const msg = document.getElementById('save-msg');
+  const btn = document.getElementById('btn-save');
+  const fail = text => { msg.textContent = text; msg.className = 'err'; btn.disabled = false; };
+  btn.disabled = true;
   msg.textContent = 'Сохранение...';
   msg.className = '';
 
+  const check = r => r.ok ? r.json() : r.text().then(t => { throw new Error(t); });
+  let restart = false;   /* WiFi и VPN применяются только после перезагрузки */
   fetch('/api/settings', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body)
   })
-  .then(r => r.json())
-  .then(r => {
-    if (r.ok) {
-      msg.textContent = r.restart_required
-        ? 'Сохранено. Перезагрузите устройство для применения WiFi.'
-        : 'Сохранено ✓';
-      msg.className = 'ok';
-    } else {
-      msg.textContent = 'Ошибка'; msg.className = 'err';
-    }
+  .then(check)
+  .then(r => { restart = r.restart_required; return wgDirty ? saveWg().then(check) : null; })
+  .then(w => {
+    if (w) { restart = restart || w.restart_required; loadWg(true); }
+    msg.textContent = restart ? 'Сохранено. Нажмите «Перезагрузить», чтобы применить.' : 'Сохранено ✓';
+    msg.className = 'ok';
+    btn.disabled = false;
   })
-  .catch(() => { msg.textContent = 'Ошибка соединения'; msg.className = 'err'; });
+  .catch(e => fail('Ошибка: ' + (e.message || 'нет соединения')));
+}
+
+/* Перезагрузка без сохранения: нужна и тогда, когда плата ведёт себя странно */
+function restartDevice() {
+  if (!confirm('Перезагрузить устройство? Несохранённые изменения пропадут.')) return;
+  const msg = document.getElementById('save-msg');
+  fetch('/api/restart', {method: 'POST'})
+    .then(r => {
+      if (!r.ok) throw new Error();
+      msg.textContent = 'Перезагрузка...';
+      msg.className = 'ok';
+      setTimeout(() => { msg.textContent = ''; loadSettings(); loadWg(true); }, 20000);
+    })
+    .catch(() => { msg.textContent = 'Ошибка соединения'; msg.className = 'err'; });
 }
 
 /* Забыть сохранённую сеть: после перезагрузки устройство поднимет точку доступа */
@@ -691,18 +780,10 @@ function clearWifi() {
   fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({wifi_clear: true})})
     .then(r => r.json())
     .then(() => {
+      document.getElementById('wifi_ssid').value = '';   /* иначе кнопка внизу вернула бы сеть */
       const msg = document.getElementById('save-msg');
-      msg.textContent = 'WiFi сброшен. Перезагрузите устройство.';
+      msg.textContent = 'WiFi сброшен. Нажмите «Перезагрузить».';
       msg.className = 'ok';
-    });
-}
-
-function restartDevice() {
-  if (!confirm('Перезагрузить устройство?')) return;
-  fetch('/api/restart', {method:'POST'})
-    .then(() => {
-      document.getElementById('save-msg').textContent = 'Перезагрузка...';
-      document.getElementById('save-msg').className = 'ok';
     });
 }
 
@@ -793,6 +874,7 @@ function loadWg(fill) {
     document.getElementById('wg-info').textContent = info;
     document.getElementById('wg-trial-note').style.display = s.trial ? '' : 'none';
     if (!fill) return;
+    wgDirty = false;
     const w = d.wg, $ = id => document.getElementById(id);
     $('wg-pub').value = w.peer_public_key;
     $('wg-endpoint').value = w.endpoint;
@@ -825,14 +907,16 @@ function wgPost(body) {
     .catch(e => { msg.textContent = e.message || 'Ошибка соединения'; msg.className = 'err'; });
 }
 
+/* Настройки туннеля уходят отдельным запросом: у них свой эндпоинт, проверка ключей
+ * и проба новой конфигурации с откатом. Пустой ключ = «не менять» */
 function saveWg() {
   const v = id => document.getElementById(id).value.trim();
-  wgPost({
+  return fetch('/api/wg', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
     private_key: v('wg-priv'), peer_public_key: v('wg-pub'),
     preshared_key: v('wg-psk'), preshared_clear: document.getElementById('wg-psk-clear').checked,
     endpoint: v('wg-endpoint'), port: +v('wg-port'),
     address: v('wg-addr'), netmask: v('wg-mask'), keepalive: +v('wg-keepalive')
-  });
+  })});
 }
 
 function clearWg() {
@@ -868,12 +952,11 @@ function formatLogMsg(msg) {
     const d = new Date(bootEpoch + parseInt(ms));
     const DD = String(d.getDate()).padStart(2, '0');
     const MO = String(d.getMonth() + 1).padStart(2, '0');
-    const YY = d.getFullYear();
+    const YY = String(d.getFullYear() % 100).padStart(2, '0');
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
     const ss = String(d.getSeconds()).padStart(2, '0');
-    const ms3 = String(d.getMilliseconds()).padStart(3, '0');
-    return `${level} (${DD}.${MO}.${YY} ${hh}:${mm}:${ss}.${ms3}) `;
+    return `${level} (${DD}.${MO}.${YY} ${hh}:${mm}:${ss}) `;
   });
 }
 
@@ -896,6 +979,17 @@ function loadLogs() {
     })
     .catch(() => { if (logActive) setTimeout(loadLogs, 3000); });
 }
+
+/* Без переноса длинные строки листаются вбок; выбор запоминает браузер */
+function toggleLogWrap() {
+  const on = document.getElementById('log-wrap').checked;
+  localStorage.setItem('logWrap', on ? '1' : '0');
+  const pre = document.getElementById('log-out');
+  pre.style.whiteSpace = on ? 'pre-wrap' : 'pre';
+  pre.style.wordBreak  = on ? 'break-all' : 'normal';
+}
+document.getElementById('log-wrap').checked = localStorage.getItem('logWrap') === '1';
+toggleLogWrap();
 
 function clearLogDisplay() {
   const pre = document.getElementById('log-out');

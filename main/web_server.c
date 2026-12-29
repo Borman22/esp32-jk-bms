@@ -804,7 +804,8 @@ static esp_err_t restart_handler(httpd_req_t *req)
     if (!check_auth(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", -1);
-    xTaskCreate(restart_task, "restart", 1024, NULL, 5, NULL);
+    /* Стек с запасом: esp_restart() вызывает обработчики выключения, а stats пишет в NVS */
+    xTaskCreate(restart_task, "restart", 3072, NULL, 5, NULL);
     return ESP_OK;
 }
 

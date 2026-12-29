@@ -26,7 +26,7 @@
 
 #define BOARD_CHARGER_GPIO_MIN      0
 #define BOARD_CHARGER_GPIO_MAX      7
-#define BOARD_CHARGER_GPIO_DEFAULT  3
+#define BOARD_CHARGER_GPIO_DEFAULT  0
 
 /*
  * Битовая маска GPIO, запрещённых для зарядника (в диапазоне MIN..MAX).
