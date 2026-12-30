@@ -49,6 +49,8 @@ static uint8_t  s_buf[BUFFER_SIZE];
 static size_t   s_buf_idx     = 0;
 static uint32_t s_parse_count = 0;  /* успешно разобранных фреймов — по нему работает watchdog */
 static uint32_t s_notif_count = 0;  /* принятых notify-пакетов (только для отладки) */
+static int8_t   s_balancer_enabled = -1; /* из кадра настроек, -1 — ещё не получен */
+static uint8_t  s_seen_types  = 0;  /* биты уже встреченных типов кадров (для лога) */
 
 /* Последние данные BMS и список замеченных устройств; оба под одним мьютексом.
  * Мьютекс здесь допустим: callback-и Bluedroid и читатели — обычные задачи. */
@@ -81,6 +83,14 @@ static void cmd_task(void *arg);
  * Раскладка фрейма JK-BMS (смещения в байтах, little-endian если не указано иное).
  * Смещения получены реверс-инжинирингом захваченных пакетов BLE.
  *
+ *  4        — тип кадра: 0x01 настройки, 0x02 данные ячеек, 0x03 сведения об устройстве
+ *
+ * Кадр настроек (0x01):
+ *  126      — переключатель балансира (1 байт, 0/1)
+ *
+ * Кадр данных ячеек (0x02):
+ *  170      — ток балансировки     (2 байта, signed, mA)
+ *  172      — состояние балансира  (1 байт: 0 выкл, 1 заряжающая, 2 разряжающая)
  *  6        — cell_voltage[0..7]  (2 байта каждый, шаг 2)
  *  74       — avg_voltage          (2 байта)
  *  80       — cell_resistance[0..7] (2 байта каждый, шаг 2)
@@ -98,7 +108,25 @@ static void parse_buffer(void)
     if (s_buf_idx < 256) return;
 
     const uint8_t *b = s_buf;
+    uint8_t type = b[4];
+
+    /* По разу на соединение: видно, какие кадры реально присылает BMS */
+    if (type < 8 && !(s_seen_types & (1 << type))) {
+        s_seen_types |= 1 << type;
+        ESP_LOGI(TAG, "Frame type 0x%02X, %u bytes", type, (unsigned)s_buf_idx);
+    }
+
+    if (type == 0x01) {
+        s_balancer_enabled = b[126] ? 1 : 0;
+        ESP_LOGI(TAG, "Balancer switch: %s", s_balancer_enabled ? "on" : "off");
+        return;
+    }
+    if (type != 0x02) return;
+
     bms_data_t d = {0};
+    d.balancer_enabled = s_balancer_enabled;
+    d.balance_current  = (int16_t)(b[170] | (b[171] << 8));
+    d.balancing        = b[172];
 
     for (int i = 0; i < 8; i++) {
         d.cell_voltage[i]    = b[6  + i * 2] | (b[7  + i * 2] << 8);
@@ -190,9 +218,20 @@ static void cmd_task(void *arg)
        Если за 5 с не разобрано ни одного нового фрейма — рвём связь; DISCONNECT_EVT
        запустит скан и переподключение. */
     uint32_t last_count = s_parse_count;
+    int settings_retries = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         if (!s_connected) break;
+
+        /* Кадр настроек BMS присылает в ответ на GET_INFO. Первый запрос ушёл до CCCD,
+           и ответ мог потеряться — повторяем тот же запрос на чтение, не больше 3 раз. */
+        if (s_balancer_enabled < 0 && settings_retries < 3) {
+            settings_retries++;
+            ESP_LOGI(TAG, "No settings frame yet, requesting again (%d)", settings_retries);
+            esp_ble_gattc_write_char(s_gattc_if, s_conn_id, s_chr_handle,
+                                      sizeof(CMD_GET_INFO), (uint8_t *)CMD_GET_INFO,
+                                      ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NONE);
+        }
 
         if (s_parse_count == last_count) {
             ESP_LOGW(TAG, "Stream stopped after %lu frames, reconnecting",
@@ -454,6 +493,8 @@ static void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_
         s_buf_idx     = 0;
         s_notif_count = 0;
         s_parse_count = 0;
+        s_balancer_enabled = -1;
+        s_seen_types  = 0;
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         s_data.valid = false;
         xSemaphoreGive(s_mutex);

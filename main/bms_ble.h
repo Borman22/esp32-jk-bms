@@ -19,6 +19,9 @@ typedef struct {
     uint32_t cap_full;           // mAh
     int32_t  power;              // mW
     int32_t  current;            // mA
+    int8_t   balancer_enabled;   // настройка BMS: 1/0, -1 — кадр настроек ещё не получен
+    uint8_t  balancing;          // 0 — не балансирует, 1 — заряжающая, 2 — разряжающая
+    int16_t  balance_current;    // mA
     bool     valid;
 } bms_data_t;
 

@@ -143,7 +143,10 @@ static int bms_data_to_json(char *dst, size_t max_len)
         "\"cap_full\":%lu,"
         "\"cell_voltages\":[%d,%d,%d,%d,%d,%d,%d,%d],"
         "\"cell_resistances\":[%d,%d,%d,%d,%d,%d,%d,%d],"
-        "\"charger_on\":%s"
+        "\"charger_on\":%s,"
+        "\"balancer_enabled\":%d,"
+        "\"balancing\":%d,"
+        "\"balance_current\":%d"
         "}",
         d.valid ? "true" : "false",
         d.soc,
@@ -158,7 +161,8 @@ static int bms_data_to_json(char *dst, size_t max_len)
         d.cell_voltage[4], d.cell_voltage[5], d.cell_voltage[6], d.cell_voltage[7],
         d.cell_resistance[0], d.cell_resistance[1], d.cell_resistance[2], d.cell_resistance[3],
         d.cell_resistance[4], d.cell_resistance[5], d.cell_resistance[6], d.cell_resistance[7],
-        charge_ctrl_get_state() == CHARGE_STATE_CHARGING ? "true" : "false"
+        charge_ctrl_get_state() == CHARGE_STATE_CHARGING ? "true" : "false",
+        d.balancer_enabled, d.balancing, d.balance_current
     );
 }
 

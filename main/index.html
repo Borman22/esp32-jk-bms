@@ -53,6 +53,8 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 /* Мелкие блоки в ряд */
 .row2      { display: flex; gap: 10px; flex-wrap: wrap; }
 .row2 .card { flex: 1; min-width: 160px; margin-bottom: 0; }
+/* Температуры и балансир стоят рядом и на узком экране телефона */
+.row2.pair .card { min-width: 130px; }
 #page-monitor .row2 { margin-bottom: 10px; } /* зазор между рядами даёт gap, а под блоком — как у остальных карточек */
 .label { color: #8b949e; font-size: 0.85em; }
 .val   { font-size: 1.15em; margin-top: 2px; }
@@ -157,9 +159,15 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       </div>
     </div>
 
-    <div class="card">
-      <div class="label">Температуры</div>
-      <div class="val" id="temps">--</div>
+    <div class="row2 pair">
+      <div class="card">
+        <div class="label">Температуры</div>
+        <div class="val" id="temps">--</div>
+      </div>
+      <div class="card">
+        <div class="label">Балансир</div>
+        <div class="val" id="balancer">--</div>
+      </div>
     </div>
 
     <div class="card">
@@ -571,6 +579,13 @@ function applyData(data) {
     'T1 '  + fmt(d.temp1/10,1)   + '°C<br>' +
     'T2 '  + fmt(d.temp2/10,1)   + '°C<br>' +
     'MOS ' + fmt(d.temp_mos/10,1) + '°C';
+
+  /* Балансир: переключатель из настроек BMS, работает ли он сейчас и каким током */
+  const balOn = d.balancer_enabled < 0 ? '?' : d.balancer_enabled ? 'да' : 'нет';
+  document.getElementById('balancer').innerHTML =
+    'Включён: ' + balOn + '<br>' +
+    'Работает: ' + (d.balancing ? '<span class="pos">да</span>' : 'нет') + '<br>' +
+    'Ток: ' + fmt(Math.abs(d.balance_current) / 1000, 2) + ' A';
 
   const chgEl = document.getElementById('charger');
   chgEl.textContent = d.charger_on ? 'Заряжается' : 'Выключен';
