@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct {
     uint16_t cell_voltage[8];    // mV
@@ -22,11 +23,16 @@ typedef struct {
     int8_t   balancer_enabled;   // настройка BMS: 1/0, -1 — кадр настроек ещё не получен
     uint8_t  balancing;          // 0 — не балансирует, 1 — заряжающая, 2 — разряжающая
     int16_t  balance_current;    // mA
+    uint32_t errors;             // биты тревог BMS, 0 — тревог нет
     bool     valid;
 } bms_data_t;
 
 void bms_ble_init(void);
 void bms_get_data(bms_data_t *out);
+
+/* Настройки самой BMS (только чтение) в виде JSON. Значения — в единицах протокола,
+ * перевод и подписи — на странице. Пока кадр настроек не получен: {"valid":false}. */
+int bms_settings_to_json(char *dst, size_t max_len);
 
 /* ── BLE device scan ─────────────────────────────────────────────────────── */
 

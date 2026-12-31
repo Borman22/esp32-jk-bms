@@ -68,10 +68,6 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 .section-title { color: #58a6ff; font-size: 0.85em; margin-bottom: 8px; }
 .field  { margin-bottom: 12px; }
 .field label { display: block; color: #8b949e; font-size: 0.85em; margin-bottom: 4px; }
-.field input[type=file] {
-  width: 100%; background: #0d1117; border: 1px solid #30363d; border-radius: 6px;
-  color: #c9d1d9; font-family: monospace; font-size: 0.9em; padding: 5px 8px; cursor: pointer;
-}
 .field input[type=text],
 .field input[type=password],
 .field input[type=number] {
@@ -98,6 +94,13 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 .scan-select option.jk { color: #3fb950; }
 .ok  { color: #3fb950; }
 .err { color: #f85149; }
+/* Пояснения к настройкам BMS: строка нажимается, окно закрывается нажатием в любое место */
+tr[data-help] { cursor: pointer; }
+tr[data-help] td:first-child::after { content: ' ⓘ'; color: #58a6ff; }
+.log-w { color: #d29922; }
+.log-e { color: #f85149; }
+#help-pop { position: fixed; inset: 0; background: #000a; display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+#help-pop > div { background: #161b22; border: 1px solid #1f6feb; border-radius: 8px; padding: 16px; max-width: 420px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -117,6 +120,7 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
   </div>
 
   <div id="content" style="display:none">
+    <div id="alarms" class="card err" style="display:none;border-color:#f85149"></div>
     <div class="card" style="display:flex;justify-content:space-between;align-items:baseline">
       <div>
         <span class="big soc" id="soc">--</span><span class="big" style="color:#8b949e"> %</span>
@@ -218,6 +222,13 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
       </select>
       <div class="hint">Формат: AA:BB:CC:DD:EE:FF (строчными буквами) · JK BMS отмечены ★ и показаны первыми</div>
     </div>
+  </details>
+
+  <details class="card" id="bms-cfg" ontoggle="if (this.open) loadBmsSettings()">
+    <summary class="section-title">Настройки BMS (только чтение)</summary>
+    <div class="hint">Нажмите на строку, чтобы прочитать пояснение.</div>
+    <div id="bms-cfg-body" onclick="showHelp(event)"></div>
+    <div class="hint">Читаются из BMS при подключении к ней. Изменить их с этой страницы нельзя.</div>
   </details>
 
   <details class="card">
@@ -353,26 +364,6 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
     </div>
   </details>
 
-  <details class="card" style="border-color:#da363344">
-    <summary class="section-title" style="color:#f85149">Обновление прошивки (OTA)</summary>
-    <div class="field">
-      <label>Файл прошивки (.bin)</label>
-      <input type="file" id="ota-file" accept=".bin" onchange="otaFileChosen(this)">
-    </div>
-    <div id="ota-progress-wrap" style="display:none;margin-bottom:8px">
-      <div style="background:#21262d;border-radius:4px;height:8px;overflow:hidden">
-        <div id="ota-bar" style="background:#f85149;height:100%;width:0%;transition:width 0.2s"></div>
-      </div>
-    </div>
-    <div style="display:flex;align-items:center;gap:10px">
-      <button class="btn danger" id="ota-btn" onclick="uploadFirmware()" disabled>Прошить</button>
-      <span id="ota-msg" style="font-size:0.85em"></span>
-    </div>
-    <div class="hint" style="margin-top:8px">
-      Не отключайте питание во время прошивки. После загрузки устройство перезагрузится автоматически.
-    </div>
-  </details>
-
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px">
     <button class="btn" id="btn-save" onclick="saveSettings()">Сохранить</button>
     <button class="btn danger" onclick="restartDevice()">Перезагрузить</button>
@@ -419,7 +410,22 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
   </div>
 </div>
 
+<div id="help-pop" onclick="this.style.display='none'">
+  <div><div class="section-title" id="help-title"></div><div id="help-text"></div></div>
+</div>
+
 <script>
+/* Тревоги BMS по номерам битов; '' — не показываем (3 — ложные срабатывания датчика тока) */
+const BMS_ALARMS = [
+  'Сопротивление проводов', 'Перегрев MOSFET', 'Число ячеек не совпадает с настройкой', '',
+  'Батарея полностью заряжена', 'Перенапряжение батареи', 'Превышен ток заряда', 'Короткое замыкание при заряде',
+  'Перегрев при заряде', 'Слишком холодно для заряда', 'Ошибка связи внутри BMS', 'Переразряд ячейки',
+  'Низкое напряжение батареи', 'Превышен ток разряда', 'Короткое замыкание при разряде', 'Перегрев при разряде',
+  'Неисправен MOSFET заряда', 'Неисправен MOSFET разряда', 'Нет связи с GPS', 'Нужно сменить пароль BMS',
+  'Не удалось включить разряд', 'Перегрев батареи', 'Неисправен датчик температуры', 'Неисправен модуль PL',
+  'Не снята защита от КЗ', 'Превышен ток разряда (II)', 'Превышен ток разряда (III)', 'Слишком холодно для разряда',
+  'Блокировка по GPS'
+];
 /* ─── Переключение вкладок ─────────────────────────────────────────────── */
 
 /* Порядок в массиве должен совпадать с порядком кнопок .tab в разметке.
@@ -434,7 +440,7 @@ function showTab(name) {
       .then(t => { try { applyData(t); } catch(e) {} }).catch(() => {});
   }
   if (name === 'stats') loadStats();
-  if (name === 'settings') { loadSettings(); loadWg(true); }
+  if (name === 'settings') { loadSettings(); loadWg(true); if (document.getElementById('bms-cfg').open) loadBmsSettings(); }
   if (name === 'logs') { logActive = true; loadLogs(); }
   else logActive = false;
 }
@@ -580,6 +586,12 @@ function applyData(data) {
     'T2 '  + fmt(d.temp2/10,1)   + '°C<br>' +
     'MOS ' + fmt(d.temp_mos/10,1) + '°C';
 
+  /* Тревоги BMS: блок виден, только пока есть хоть одна */
+  const alarms = BMS_ALARMS.filter((name, i) => name && (d.errors & (1 << i)));
+  const alarmsEl = document.getElementById('alarms');
+  alarmsEl.style.display = alarms.length ? '' : 'none';
+  alarmsEl.innerHTML = alarms.map(a => '⚠ ' + a).join('<br>');
+
   /* Балансир: переключатель из настроек BMS, работает ли он сейчас и каким током */
   const balOn = d.balancer_enabled < 0 ? '?' : d.balancer_enabled ? 'да' : 'нет';
   document.getElementById('balancer').innerHTML =
@@ -630,6 +642,114 @@ function setCharger(on) {
 
 /* Заполнить форму текущими настройками. Пароли устройство не отдаёт — поля пустые,
  * а пустой пароль при сохранении означает «не менять». Порог 0 показываем пустым полем. */
+/* Настройки самой BMS. Строка: [ключ, подпись, делитель, знаков после запятой, единица] */
+const BMS_CFG = [
+  ['Переключатели', [['sw_chg','Заряд'], ['sw_dis','Разряд'], ['sw_bal','Балансир']]],
+  ['Батарея', [['cells','Число ячеек',1,0,''], ['capacity','Ёмкость',1000,1,'Ah']]],
+  ['Напряжения ячеек', [
+    ['ovp','Защита от перезаряда',1000,3,'V'], ['ovpr','Восстановление',1000,3,'V'],
+    ['uvp','Защита от переразряда',1000,3,'V'], ['uvpr','Восстановление',1000,3,'V'],
+    ['soc100_v','SOC 100%',1000,3,'V'], ['soc0_v','SOC 0%',1000,3,'V'],
+    ['req_chg_v','Напряжение заряда',1000,3,'V'], ['req_float_v','Напряжение float',1000,3,'V'],
+    ['off_v','Отключение BMS',1000,3,'V'], ['sleep_v','Smart sleep',1000,3,'V']]],
+  ['Балансировка', [['bal_v','Начальное напряжение',1000,3,'V'], ['bal_diff','Разница для запуска',1000,3,'V'],
+    ['bal_a','Макс. ток',1000,2,'A']]],
+  ['Токи', [['chg_a','Макс. ток заряда',1000,1,'A'], ['chg_delay','Задержка защиты',1,0,'с'],
+    ['chg_rec','Восстановление',1,0,'с'], ['dis_a','Макс. ток разряда',1000,1,'A'],
+    ['dis_delay','Задержка защиты',1,0,'с'], ['dis_rec','Восстановление',1,0,'с'],
+    ['scp_delay','Задержка защиты от КЗ',1,0,'мкс'], ['scp_rec','Восстановление после КЗ',1,0,'с'],
+    ['precharge','Предзаряд при разряде',1,0,'с']]],
+  ['Температуры', [['cotp','Перегрев при заряде',10,1,'°C'], ['cotpr','Восстановление',10,1,'°C'],
+    ['dotp','Перегрев при разряде',10,1,'°C'], ['dotpr','Восстановление',10,1,'°C'],
+    ['cutp','Холод при заряде',10,1,'°C'], ['cutpr','Восстановление',10,1,'°C'],
+    ['dutp','Холод при разряде',1,0,'°C'], ['dutpr','Восстановление',1,0,'°C'],
+    ['motp','Перегрев MOSFET',10,1,'°C'], ['motpr','Восстановление',10,1,'°C'],
+    ['heat_start','Подогрев: включать',1,0,'°C'], ['heat_stop','Подогрев: выключать',1,0,'°C']]],
+  ['Прочее', [['address','Адрес устройства',1,0,'']]]
+];
+/* Биты поля flags */
+const BMS_FLAGS = [[0,'Подогрев'], [1,'Датчики температуры отключены'], [4,'Экран всегда включён'],
+                   [6,'Smart sleep'], [9,'Float-режим заряда']];
+
+/* Пояснения по ключам полей; f<бит> — флаги, wire — поправка проводов */
+const BMS_HELP = {
+  sw_chg: 'Разрешён ли заряд. Если «выкл», BMS не пропускает ток в батарею, даже когда зарядное устройство подключено.',
+  sw_dis: 'Разрешён ли разряд. Если «выкл», BMS не отдаёт ток в нагрузку.',
+  sw_bal: 'Разрешена ли балансировка — выравнивание напряжений ячеек. «Вкл» не значит, что она идёт прямо сейчас.',
+  cells: 'Сколько последовательно соединённых ячеек в батарее.',
+  capacity: 'Ёмкость батареи, заданная в BMS. От неё считаются проценты заряда и остаток.',
+  ovp: 'Если любая ячейка дойдёт до этого напряжения, BMS отключит заряд, чтобы не перезарядить её. Разряд при этом остаётся доступен.',
+  ovpr: 'После отключения из-за перезаряда заряд снова разрешается, когда напряжение ячейки опустится до этого значения.',
+  uvp: 'Если любая ячейка опустится до этого напряжения, BMS отключит нагрузку, чтобы не разрядить её слишком глубоко.',
+  uvpr: 'После отключения из-за переразряда нагрузка снова разрешается, когда напряжение ячейки поднимется до этого значения.',
+  soc100_v: 'Напряжение ячейки, при котором BMS считает батарею заряженной на 100 %.',
+  soc0_v: 'Напряжение ячейки, при котором BMS считает батарею разряженной до 0 %.',
+  req_chg_v: 'Напряжение заряда, которое BMS сообщает совместимому зарядному устройству или инвертору по кабелю связи.',
+  req_float_v: 'Напряжение поддержания после полного заряда, которое BMS сообщает зарядному устройству или инвертору.',
+  off_v: 'Если ячейка опустится до этого напряжения, BMS выключится сама, чтобы не разряжать батарею дальше.',
+  sleep_v: 'Порог напряжения ячейки для режима сна BMS (экономия энергии).',
+  bal_v: 'Балансировка работает только когда напряжение ячейки выше этого значения.',
+  bal_diff: 'Балансировка начинается, когда самая заряженная и самая разряженная ячейки различаются больше чем на это значение.',
+  bal_a: 'Наибольший ток, которым балансир переносит заряд между ячейками.',
+  chg_a: 'Если ток заряда превысит это значение, BMS отключит заряд.',
+  chg_delay: 'Сколько ток заряда должен быть выше предела, прежде чем BMS отключит заряд. Короткие всплески не считаются.',
+  chg_rec: 'Через сколько после отключения по току BMS снова разрешит заряд.',
+  dis_a: 'Если ток в нагрузку превысит это значение, BMS отключит разряд.',
+  dis_delay: 'Сколько ток разряда должен быть выше предела, прежде чем BMS отключит нагрузку. Нужно для пусковых токов.',
+  dis_rec: 'Через сколько после отключения по току BMS снова подключит нагрузку.',
+  scp_delay: 'Как быстро BMS отключает нагрузку при коротком замыкании, в микросекундах.',
+  scp_rec: 'Через сколько после короткого замыкания BMS попробует снова подключить нагрузку.',
+  precharge: 'Перед подключением нагрузки BMS на это время подаёт малый ток, чтобы плавно зарядить конденсаторы инвертора. 0 — не используется.',
+  cotp: 'Если батарея нагреется до этой температуры, BMS отключит заряд.',
+  cotpr: 'Заряд снова разрешается, когда батарея остынет до этой температуры.',
+  dotp: 'Если батарея нагреется до этой температуры, BMS отключит нагрузку.',
+  dotpr: 'Нагрузка снова подключается, когда батарея остынет до этой температуры.',
+  cutp: 'Ниже этой температуры BMS запрещает заряд. Заряжать LiFePO4 на морозе (ниже 0 °C) вредно для ячеек.',
+  cutpr: 'Заряд снова разрешается, когда батарея согреется до этой температуры.',
+  dutp: 'Ниже этой температуры BMS запрещает разряд.',
+  dutpr: 'Разряд снова разрешается, когда батарея согреется до этой температуры.',
+  motp: 'Если силовые транзисторы самой BMS (MOSFET, «электронные ключи») нагреются до этой температуры, она отключит ток.',
+  motpr: 'Ток снова включается, когда транзисторы BMS остынут до этой температуры.',
+  heat_start: 'Температура включения подогрева батареи. Имеет смысл, только если подогрев есть и включён.',
+  heat_stop: 'Температура выключения подогрева батареи. Имеет смысл, только если подогрев есть и включён.',
+  address: 'Номер этой BMS, чтобы различать несколько штук на одной линии связи.',
+  f0: 'Управление подогревателем батареи.',
+  f1: 'Если «вкл», BMS не смотрит на датчики температуры, и температурные защиты батареи не работают.',
+  f4: 'Экран BMS (если он подключён) не гаснет.',
+  f6: 'Режим сна BMS для экономии энергии.',
+  f9: 'После полного заряда держать батарею на пониженном напряжении (float).',
+  wire: 'Поправка на сопротивление провода к этой ячейке, заданная вручную в приложении JK. 0 — не задавалась. Измеренные значения показаны на вкладке «Мониторинг».'
+};
+
+function showHelp(e) {
+  const tr = e.target.closest('tr[data-help]');
+  if (!tr) return;
+  document.getElementById('help-title').textContent = tr.cells[0].textContent;
+  document.getElementById('help-text').textContent = BMS_HELP[tr.dataset.help];
+  document.getElementById('help-pop').style.display = 'flex';
+}
+
+function loadBmsSettings() {
+  const body = document.getElementById('bms-cfg-body');
+  fetch('/api/bms_settings').then(r => r.json()).then(c => {
+    if (!c.valid) { body.textContent = 'Настройки от BMS пока не получены'; return; }
+    const head = t => `<tr><th colspan="2">${t}</th></tr>`;
+    const row = (key, k, v) => `<tr data-help="${key}"><td>${k}</td><td>${v}</td></tr>`;
+    const onOff = v => v ? 'вкл' : 'выкл';
+    let html = '';
+    BMS_CFG.forEach(([title, fields]) => {
+      html += head(title);
+      fields.forEach(([key, label, div, dec, unit]) => {
+        html += row(key, label, div ? fmt(c[key] / div, dec) + ' ' + unit : onOff(c[key]));
+      });
+    });
+    html += head('Флаги') + BMS_FLAGS.map(([bit, label]) => row('f' + bit, label, onOff(c.flags & (1 << bit)))).join('');
+    html += head('Поправка сопротивления проводов (задана в BMS)') +
+      c.wire.slice(0, Math.min(c.cells, 8)).map((v, i) => row('wire', 'Ячейка ' + (i + 1), fmt(v / 1000, 3) + ' mΩ')).join('');
+    body.innerHTML = '<table>' + html + '</table>';
+  }).catch(() => { body.textContent = 'Не удалось прочитать настройки'; });
+}
+
 function loadSettings() {
   fetch('/api/settings')
     .then(r => r.json())
@@ -694,31 +814,18 @@ function loadBleScan(savedMac, retry) {
       const sel = document.getElementById('ble_select');
       sel.innerHTML = '<option value="">— выберите устройство —</option>';
 
-      const jkItems = [], otherItems = [];
-      devs.forEach(d => {
+      /* Только JK BMS: к остальным устройствам плата подключиться всё равно не сможет */
+      const jk = devs.filter(d => d.is_jk);
+      jk.forEach(d => {
         const o = document.createElement('option');
         o.value = d.addr.toLowerCase();
-        o.textContent = (d.is_jk ? '★ ' : '') + d.addr +
-                        (d.name ? '  ' + d.name : '') + '  (' + d.rssi + ' dBm)';
+        o.textContent = d.addr + (d.name ? '  ' + d.name : '') + '  (' + d.rssi + ' dBm)';
         if (savedMac && d.addr.toLowerCase() === savedMac.toLowerCase()) o.selected = true;
-        (d.is_jk ? jkItems : otherItems).push(o);
+        sel.appendChild(o);
       });
 
-      if (jkItems.length > 0) {
-        const grp = document.createElement('optgroup');
-        grp.label = '── JK BMS ──────────────';
-        jkItems.forEach(o => grp.appendChild(o));
-        sel.appendChild(grp);
-      }
-      if (otherItems.length > 0) {
-        const grp = document.createElement('optgroup');
-        grp.label = '── Другие ──────────────';
-        otherItems.forEach(o => grp.appendChild(o));
-        sel.appendChild(grp);
-      }
-
-      /* BLE нужно время накопить устройства — повторяем пока пусто (до 30с) */
-      if (devs.length === 0 && retry < 6)
+      /* BLE нужно время накопить устройства — повторяем, пока BMS не найдена (до 30с) */
+      if (jk.length === 0 && retry < 6)
         setTimeout(() => loadBleScan(savedMac, retry + 1), 5000);
     })
     .catch(() => {
@@ -800,70 +907,6 @@ function clearWifi() {
       msg.textContent = 'WiFi сброшен. Нажмите «Перезагрузить».';
       msg.className = 'ok';
     });
-}
-
-/* ─── Обновление прошивки (OTA) ────────────────────────────────────────── */
-
-function otaFileChosen(input) {
-  const btn = document.getElementById('ota-btn');
-  const msg = document.getElementById('ota-msg');
-  if (input.files.length > 0) {
-    btn.disabled = false;
-    msg.textContent = input.files[0].name + '  (' + (input.files[0].size / 1024).toFixed(0) + ' KB)';
-    msg.className = '';
-  } else {
-    btn.disabled = true;
-    msg.textContent = '';
-  }
-}
-
-/* Загрузка .bin на устройство одним POST. XMLHttpRequest вместо fetch — ради
- * событий прогресса загрузки. После успеха устройство само перезагрузится. */
-function uploadFirmware() {
-  const file = document.getElementById('ota-file').files[0];
-  if (!file) return;
-  const btn  = document.getElementById('ota-btn');
-  const msg  = document.getElementById('ota-msg');
-  const bar  = document.getElementById('ota-bar');
-  const wrap = document.getElementById('ota-progress-wrap');
-
-  btn.disabled = true;
-  wrap.style.display = '';
-  bar.style.width = '0%';
-  msg.textContent = 'Загрузка...';
-  msg.className = '';
-
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/ota');
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-
-  xhr.upload.onprogress = e => {
-    if (e.lengthComputable) {
-      const pct = Math.round(e.loaded / e.total * 100);
-      bar.style.width = pct + '%';
-      msg.textContent = pct + '%  (' + (e.loaded/1024).toFixed(0) + ' / ' + (e.total/1024).toFixed(0) + ' KB)';
-    }
-  };
-
-  xhr.onload = () => {
-    bar.style.width = '100%';
-    if (xhr.status === 200) {
-      msg.textContent = 'Готово! Устройство перезагружается...';
-      msg.className = 'ok';
-    } else {
-      msg.textContent = 'Ошибка: ' + xhr.responseText;
-      msg.className = 'err';
-      btn.disabled = false;
-    }
-  };
-
-  xhr.onerror = () => {
-    msg.textContent = 'Ошибка соединения';
-    msg.className = 'err';
-    btn.disabled = false;
-  };
-
-  xhr.send(file);
 }
 
 /* ─── VPN (WireGuard) ──────────────────────────────────────────────────── */
@@ -957,6 +1000,7 @@ function selectBle(sel) {
 
 let logNext = 0;
 let logActive = false;
+let logLevel = 'I';      /* уровень последней строки: его наследуют продолжения без своего префикса */
 let bootEpoch = null;   /* Date.now() в момент старта МК, вычисляется из uptime_ms */
 
 /* Строки лога приходят как "I (12345) tag: ..." — число это миллисекунды от старта МК.
@@ -986,7 +1030,15 @@ function loadLogs() {
       if (data.logs && data.logs.length > 0) {
         const pre = document.getElementById('log-out');
         if (pre.textContent === 'Нет данных') pre.textContent = '';
-        data.logs.forEach(e => { pre.textContent += formatLogMsg(e.msg) + '\n'; });
+        data.logs.forEach(e => {
+          const m = e.msg.match(/^([IEWDV]) \(\d+\)/);
+          if (m) logLevel = m[1];
+          const line = document.createElement('span');
+          if (logLevel === 'W') line.className = 'log-w';
+          if (logLevel === 'E') line.className = 'log-e';
+          line.textContent = formatLogMsg(e.msg) + '\n';
+          pre.appendChild(line);
+        });
         pre.scrollTop = pre.scrollHeight;
       }
       logNext = data.next;

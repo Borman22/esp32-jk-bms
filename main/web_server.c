@@ -146,7 +146,8 @@ static int bms_data_to_json(char *dst, size_t max_len)
         "\"charger_on\":%s,"
         "\"balancer_enabled\":%d,"
         "\"balancing\":%d,"
-        "\"balance_current\":%d"
+        "\"balance_current\":%d,"
+        "\"errors\":%lu"
         "}",
         d.valid ? "true" : "false",
         d.soc,
@@ -162,7 +163,8 @@ static int bms_data_to_json(char *dst, size_t max_len)
         d.cell_resistance[0], d.cell_resistance[1], d.cell_resistance[2], d.cell_resistance[3],
         d.cell_resistance[4], d.cell_resistance[5], d.cell_resistance[6], d.cell_resistance[7],
         charge_ctrl_get_state() == CHARGE_STATE_CHARGING ? "true" : "false",
-        d.balancer_enabled, d.balancing, d.balance_current
+        d.balancer_enabled, d.balancing, d.balance_current,
+        (unsigned long)d.errors
     );
 }
 
@@ -267,7 +269,7 @@ static esp_err_t favicon_handler(httpd_req_t *req)
 static esp_err_t api_data_handler(httpd_req_t *req)
 {
     if (!check_auth(req)) return ESP_OK;
-    char json[680];
+    char json[720];
     int len = bms_data_to_json(json, sizeof(json));
 
     httpd_resp_set_type(req, "application/json");
@@ -288,8 +290,8 @@ static esp_err_t api_data_handler(httpd_req_t *req)
 static void sse_task(void *arg)
 {
     /* Буферы статические по размеру JSON (~600 байт при 8 ячейках); лежат на стеке задачи */
-    char buf[700];
-    char json[680];
+    char buf[740];
+    char json[720];
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -729,6 +731,17 @@ static esp_err_t time_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ── GET /api/bms_settings ───────────────────────────────────────────────── */
+
+static esp_err_t bms_settings_handler(httpd_req_t *req)
+{
+    if (!check_auth(req)) return ESP_OK;
+    char json[1024];
+    int len = bms_settings_to_json(json, sizeof(json));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, len);
+}
+
 /* ── GET /api/logs ───────────────────────────────────────────────────────── */
 
 /*
@@ -920,7 +933,7 @@ void web_server_start(void)
     config.stack_size        = 16384;  /* SSE + scan handlers требуют увеличенного стека */
     config.max_open_sockets  = 7;      /* до 7 одновременных подключений (включая SSE) */
     config.lru_purge_enable  = true;   /* автозакрытие старых соединений при нехватке слотов */
-    config.max_uri_handlers  = 18;  /* маршрутов 14 + 2 из wg_web, два запаса */
+    config.max_uri_handlers  = 18;  /* маршрутов 15 + 2 из wg_web, один запас */
     config.recv_wait_timeout = 30;  /* OTA upload: до 1.9 МБ по WiFi, стандартные 5 с мало */
 
     httpd_handle_t server;
@@ -941,6 +954,7 @@ void web_server_start(void)
         { .uri = "/api/wifi/scan",   .method = HTTP_GET,  .handler = wifi_scan_handler     },
         { .uri = "/api/ble/scan",    .method = HTTP_GET,  .handler = ble_scan_handler      },
         { .uri = "/api/logs",      .method = HTTP_GET,  .handler = logs_handler          },
+        { .uri = "/api/bms_settings", .method = HTTP_GET, .handler = bms_settings_handler },
         { .uri = "/api/charger",   .method = HTTP_POST, .handler = charger_post_handler  },
         { .uri = "/api/ota",       .method = HTTP_POST, .handler = ota_post_handler       },
         { .uri = "/api/stats",     .method = HTTP_GET,  .handler = stats_handler         },

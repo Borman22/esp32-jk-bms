@@ -19,6 +19,7 @@
 static const char *TAG = "bms_ble";
 
 #define BUFFER_SIZE     512
+#define SETTINGS_LEN    300     /* длина кадра настроек */
 #define BMS_SVC_UUID16  0xffe0
 #define BMS_CHR_UUID16  0xffe1
 #define PROFILE_APP_ID  0
@@ -50,6 +51,7 @@ static size_t   s_buf_idx     = 0;
 static uint32_t s_parse_count = 0;  /* успешно разобранных фреймов — по нему работает watchdog */
 static uint32_t s_notif_count = 0;  /* принятых notify-пакетов (только для отладки) */
 static int8_t   s_balancer_enabled = -1; /* из кадра настроек, -1 — ещё не получен */
+static uint8_t  s_settings[SETTINGS_LEN]; /* последний кадр настроек, под s_mutex; действителен при s_balancer_enabled >= 0 */
 static uint8_t  s_seen_types  = 0;  /* биты уже встреченных типов кадров (для лога) */
 
 /* Последние данные BMS и список замеченных устройств; оба под одним мьютексом.
@@ -60,11 +62,11 @@ static SemaphoreHandle_t s_mutex;
 static ble_seen_t s_seen[BLE_SEEN_MAX];
 static int        s_seen_count = 0;
 
-/* Пассивный скан: мы только слушаем рекламу, запросов не шлём — достаточно, чтобы
- * найти BMS по MAC и заполнить список устройств для выбора в настройках.
+/* Активный скан: имя устройства (в том числе название JK-BMS) обычно лежит не в самой
+ * рекламе, а в ответе на scan request, при пассивном скане его не видно.
  * Окно 80 мс из интервала 100 мс оставляет радио время для WiFi. */
 static esp_ble_scan_params_t s_scan_params = {
-    .scan_type          = BLE_SCAN_TYPE_PASSIVE,
+    .scan_type          = BLE_SCAN_TYPE_ACTIVE,
     .own_addr_type      = BLE_ADDR_TYPE_PUBLIC,
     .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
     .scan_interval      = 0x00A0,
@@ -76,6 +78,35 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
 static void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                                  esp_ble_gattc_cb_param_t *param);
 static void cmd_task(void *arg);
+
+// ─── Тревоги BMS ──────────────────────────────────────────────────────────────
+
+/* Названия битов — по syssi/esphome-jk-bms. NULL — бит не показываем:
+ * 3 («аномалия датчика тока») BMS выставляет регулярно и без причины. */
+static const char *const ERROR_NAMES[32] = {
+    "Wire resistance", "MOSFET overtemperature", "Cell count mismatch", NULL,
+    "Battery fully charged", "Pack overvoltage", "Charge overcurrent", "Charge short circuit",
+    "Charge overtemperature", "Charge undertemperature", "Coprocessor communication error", "Cell undervoltage",
+    "Pack undervoltage", "Discharge overcurrent", "Discharge short circuit", "Discharge overtemperature",
+    "Charge MOSFET abnormal", "Discharge MOSFET abnormal", "GPS disconnected", "Modify password",
+    "Discharge on failed", "Battery overtemperature", "Temperature sensor anomaly", "PL module anomaly",
+    "SCP release failed", "Discharge OCP II", "Discharge OCP III", "Discharge undertemperature",
+    "GPS remote lock",
+};
+
+/* В лог пишутся только изменения: появление и снятие каждой тревоги */
+static void log_errors(uint32_t now)
+{
+    static uint32_t prev = 0;
+    uint32_t changed = now ^ prev;
+    prev = now;
+    for (int i = 0; changed; i++, changed >>= 1) {
+        if (!(changed & 1) || i == 3) continue;
+        const char *name = ERROR_NAMES[i] ? ERROR_NAMES[i] : "unknown";
+        if (now & (1UL << i)) ESP_LOGW(TAG, "BMS alarm: %s (bit %d)", name, i);
+        else                  ESP_LOGI(TAG, "BMS alarm cleared: %s (bit %d)", name, i);
+    }
+}
 
 // ─── Buffer parsing ───────────────────────────────────────────────────────────
 
@@ -89,6 +120,7 @@ static void cmd_task(void *arg);
  *  126      — переключатель балансира (1 байт, 0/1)
  *
  * Кадр данных ячеек (0x02):
+ *  166      — биты тревог         (4 байта)
  *  170      — ток балансировки     (2 байта, signed, mA)
  *  172      — состояние балансира  (1 байт: 0 выкл, 1 заряжающая, 2 разряжающая)
  *  6        — cell_voltage[0..7]  (2 байта каждый, шаг 2)
@@ -117,6 +149,10 @@ static void parse_buffer(void)
     }
 
     if (type == 0x01) {
+        if (s_buf_idx < SETTINGS_LEN) return;
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        memcpy(s_settings, b, SETTINGS_LEN);
+        xSemaphoreGive(s_mutex);
         s_balancer_enabled = b[126] ? 1 : 0;
         ESP_LOGI(TAG, "Balancer switch: %s", s_balancer_enabled ? "on" : "off");
         return;
@@ -127,6 +163,7 @@ static void parse_buffer(void)
     d.balancer_enabled = s_balancer_enabled;
     d.balance_current  = (int16_t)(b[170] | (b[171] << 8));
     d.balancing        = b[172];
+    d.errors = (uint32_t)b[166] | ((uint32_t)b[167] << 8) | ((uint32_t)b[168] << 16) | ((uint32_t)b[169] << 24);
 
     for (int i = 0; i < 8; i++) {
         d.cell_voltage[i]    = b[6  + i * 2] | (b[7  + i * 2] << 8);
@@ -149,6 +186,7 @@ static void parse_buffer(void)
     /* Диапазон 1–60 В охватывает все продуктовые линейки JK-BMS; вне диапазона — мусор */
     if (d.battery_voltage < 1000 || d.battery_voltage > 60000) return;
     d.valid = true;
+    log_errors(d.errors);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_data = d;
@@ -251,7 +289,7 @@ static void cmd_task(void *arg)
 /*
  * Разбор рекламного пакета: он состоит из блоков [длина][тип][данные].
  * Достаём имя (типы 0x08/0x09) и признак JK-BMS — сервис FFE0 в списке 16-битных
- * UUID (0x02/0x03) либо имя на «JK-». Нужно только для подсказки в интерфейсе,
+ * UUID (0x02/0x03) либо имя на «JK-» / «JK_». Нужно только для подсказки в интерфейсе,
  * подключение выполняется по MAC из настроек.
  */
 static void parse_adv_data(const uint8_t *adv, uint8_t adv_len,
@@ -281,8 +319,8 @@ static void parse_adv_data(const uint8_t *adv, uint8_t adv_len,
         i += len + 1;
     }
 
-    /* Дополнительно: имя начинается с "JK-" */
-    if (!*is_jk_out && strncmp(name_out, "JK-", 3) == 0)
+    /* Дополнительно: имя начинается с "JK-" или "JK_" */
+    if (!*is_jk_out && (strncmp(name_out, "JK-", 3) == 0 || strncmp(name_out, "JK_", 3) == 0))
         *is_jk_out = true;
 }
 
@@ -296,7 +334,9 @@ static void seen_update(const esp_ble_gap_cb_param_t *p)
 
     char  name[32];
     bool  is_jk;
-    parse_adv_data(p->scan_rst.ble_adv, p->scan_rst.adv_data_len, name, &is_jk);
+    /* Ответ на scan request лежит в том же буфере сразу после рекламы */
+    parse_adv_data(p->scan_rst.ble_adv, p->scan_rst.adv_data_len + p->scan_rst.scan_rsp_len,
+                   name, &is_jk);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
 
@@ -533,6 +573,47 @@ void bms_get_data(bms_data_t *out)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     *out = s_data;
     xSemaphoreGive(s_mutex);
+}
+
+/* 32-битные поля кадра настроек: имя в JSON и смещение */
+static const struct { const char *key; uint16_t off; } SETTINGS_FIELDS[] = {
+    {"sleep_v", 6},    {"uvp", 10},       {"uvpr", 14},      {"ovp", 18},       {"ovpr", 22},
+    {"bal_diff", 26},  {"soc100_v", 30},  {"soc0_v", 34},    {"req_chg_v", 38}, {"req_float_v", 42},
+    {"off_v", 46},     {"chg_a", 50},     {"chg_delay", 54}, {"chg_rec", 58},   {"dis_a", 62},
+    {"dis_delay", 66}, {"dis_rec", 70},   {"scp_rec", 74},   {"bal_a", 78},     {"cotp", 82},
+    {"cotpr", 86},     {"dotp", 90},      {"dotpr", 94},     {"cutp", 98},      {"cutpr", 102},
+    {"motp", 106},     {"motpr", 110},    {"cells", 114},    {"sw_chg", 118},   {"sw_dis", 122},
+    {"sw_bal", 126},   {"capacity", 130}, {"scp_delay", 134},{"bal_v", 138},    {"address", 270},
+    {"precharge", 274},
+};
+
+static int32_t get_i32(const uint8_t *b)
+{
+    return (int32_t)((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24));
+}
+
+int bms_settings_to_json(char *dst, size_t max_len)
+{
+    uint8_t b[SETTINGS_LEN];
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool valid = s_data.valid && s_balancer_enabled >= 0;
+    memcpy(b, s_settings, sizeof(b));
+    xSemaphoreGive(s_mutex);
+
+    if (!valid) return snprintf(dst, max_len, "{\"valid\":false}");
+
+    int n = snprintf(dst, max_len, "{\"valid\":true");
+    for (size_t i = 0; i < sizeof(SETTINGS_FIELDS) / sizeof(SETTINGS_FIELDS[0]); i++)
+        n += snprintf(dst + n, max_len - n, ",\"%s\":%ld",
+                      SETTINGS_FIELDS[i].key, (long)get_i32(b + SETTINGS_FIELDS[i].off));
+
+    n += snprintf(dst + n, max_len - n,
+                  ",\"flags\":%u,\"heat_start\":%d,\"heat_stop\":%d,\"dutp\":%d,\"dutpr\":%d,\"wire\":[",
+                  b[282] | (b[283] << 8), (int8_t)b[284], (int8_t)b[285], (int8_t)b[296], (int8_t)b[297]);
+    for (int i = 0; i < 8; i++)
+        n += snprintf(dst + n, max_len - n, "%s%ld", i ? "," : "", (long)get_i32(b + 142 + i * 4));
+    n += snprintf(dst + n, max_len - n, "]}");
+    return n;
 }
 
 int bms_get_seen_devices(ble_seen_t *out, int max_count)
