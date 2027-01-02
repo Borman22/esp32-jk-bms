@@ -147,7 +147,9 @@ static int bms_data_to_json(char *dst, size_t max_len)
         "\"balancer_enabled\":%d,"
         "\"balancing\":%d,"
         "\"balance_current\":%d,"
-        "\"errors\":%lu"
+        "\"errors\":%lu,"
+        "\"charge_mos\":%d,"
+        "\"discharge_mos\":%d"
         "}",
         d.valid ? "true" : "false",
         d.soc,
@@ -164,7 +166,8 @@ static int bms_data_to_json(char *dst, size_t max_len)
         d.cell_resistance[4], d.cell_resistance[5], d.cell_resistance[6], d.cell_resistance[7],
         charge_ctrl_get_state() == CHARGE_STATE_CHARGING ? "true" : "false",
         d.balancer_enabled, d.balancing, d.balance_current,
-        (unsigned long)d.errors
+        (unsigned long)d.errors,
+        d.charge_mos, d.discharge_mos
     );
 }
 

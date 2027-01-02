@@ -24,6 +24,8 @@ typedef struct {
     uint8_t  balancing;          // 0 — не балансирует, 1 — заряжающая, 2 — разряжающая
     int16_t  balance_current;    // mA
     uint32_t errors;             // биты тревог BMS, 0 — тревог нет
+    uint8_t  charge_mos;         // ключ заряда внутри BMS: 1 — включён
+    uint8_t  discharge_mos;      // ключ разряда внутри BMS: 1 — включён
     bool     valid;
 } bms_data_t;
 

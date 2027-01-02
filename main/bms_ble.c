@@ -94,8 +94,35 @@ static const char *const ERROR_NAMES[32] = {
     "GPS remote lock",
 };
 
+/* Ток и крайние ячейки для строк лога о событиях BMS. Саму причину отключения BMS
+ * не сообщает, поэтому по этим значениям можно понять, при каком токе и напряжении
+ * оно произошло. Номера ячеек — с 1, как на странице. */
+static void format_context(char *dst, size_t len, const bms_data_t *d)
+{
+    int hi = -1, lo = -1;
+    for (int i = 0; i < 8; i++) {
+        if (d->cell_voltage[i] == 0) continue;
+        if (hi < 0 || d->cell_voltage[i] > d->cell_voltage[hi]) hi = i;
+        if (lo < 0 || d->cell_voltage[i] < d->cell_voltage[lo]) lo = i;
+    }
+    if (hi < 0) { dst[0] = '\0'; return; }
+    snprintf(dst, len, "current %ld mA, cell max %u mV #%d, min %u mV #%d",
+             (long)d->current, d->cell_voltage[hi], hi + 1, d->cell_voltage[lo], lo + 1);
+}
+
+/* Состояние ключей заряда и разряда внутри BMS (не путать с нашим реле).
+ * *prev = -1 до первого кадра, поэтому начальное состояние тоже попадает в лог. */
+static void log_mosfet(const char *name, int8_t *prev, uint8_t now, const char *ctx)
+{
+    int8_t on = now ? 1 : 0;
+    if (on == *prev) return;
+    *prev = on;
+    if (on) ESP_LOGI(TAG, "BMS %s MOSFET: on (%s)", name, ctx);
+    else    ESP_LOGW(TAG, "BMS %s MOSFET: off (%s)", name, ctx);
+}
+
 /* В лог пишутся только изменения: появление и снятие каждой тревоги */
-static void log_errors(uint32_t now)
+static void log_errors(uint32_t now, const char *ctx)
 {
     static uint32_t prev = 0;
     uint32_t changed = now ^ prev;
@@ -103,8 +130,8 @@ static void log_errors(uint32_t now)
     for (int i = 0; changed; i++, changed >>= 1) {
         if (!(changed & 1) || i == 3) continue;
         const char *name = ERROR_NAMES[i] ? ERROR_NAMES[i] : "unknown";
-        if (now & (1UL << i)) ESP_LOGW(TAG, "BMS alarm: %s (bit %d)", name, i);
-        else                  ESP_LOGI(TAG, "BMS alarm cleared: %s (bit %d)", name, i);
+        if (now & (1UL << i)) ESP_LOGW(TAG, "BMS alarm: %s (bit %d) (%s)", name, i, ctx);
+        else                  ESP_LOGI(TAG, "BMS alarm cleared: %s (bit %d) (%s)", name, i, ctx);
     }
 }
 
@@ -123,6 +150,7 @@ static void log_errors(uint32_t now)
  *  166      — биты тревог         (4 байта)
  *  170      — ток балансировки     (2 байта, signed, mA)
  *  172      — состояние балансира  (1 байт: 0 выкл, 1 заряжающая, 2 разряжающая)
+ *  198/199  — ключи заряда / разряда BMS (1 байт, 0/1)
  *  6        — cell_voltage[0..7]  (2 байта каждый, шаг 2)
  *  74       — avg_voltage          (2 байта)
  *  80       — cell_resistance[0..7] (2 байта каждый, шаг 2)
@@ -163,6 +191,8 @@ static void parse_buffer(void)
     d.balancer_enabled = s_balancer_enabled;
     d.balance_current  = (int16_t)(b[170] | (b[171] << 8));
     d.balancing        = b[172];
+    d.charge_mos       = b[198] ? 1 : 0;
+    d.discharge_mos    = b[199] ? 1 : 0;
     d.errors = (uint32_t)b[166] | ((uint32_t)b[167] << 8) | ((uint32_t)b[168] << 16) | ((uint32_t)b[169] << 24);
 
     for (int i = 0; i < 8; i++) {
@@ -186,7 +216,14 @@ static void parse_buffer(void)
     /* Диапазон 1–60 В охватывает все продуктовые линейки JK-BMS; вне диапазона — мусор */
     if (d.battery_voltage < 1000 || d.battery_voltage > 60000) return;
     d.valid = true;
-    log_errors(d.errors);
+    /* Значения из предыдущего кадра: к моменту отключения ток в новом уже может быть нулевым.
+       s_data пишет только этот поток, поэтому читаем без мьютекса. */
+    static int8_t charge_mos = -1, discharge_mos = -1;
+    char ctx[80];
+    format_context(ctx, sizeof(ctx), s_data.valid ? &s_data : &d);
+    log_mosfet("charge", &charge_mos, d.charge_mos, ctx);
+    log_mosfet("discharge", &discharge_mos, d.discharge_mos, ctx);
+    log_errors(d.errors, ctx);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_data = d;

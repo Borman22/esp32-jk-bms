@@ -97,6 +97,8 @@ td    { padding: 4px 8px; border-bottom: 1px solid #21262d; }
 /* Пояснения к настройкам BMS: строка нажимается, окно закрывается нажатием в любое место */
 tr[data-help] { cursor: pointer; }
 tr[data-help] td:first-child::after { content: ' ⓘ'; color: #58a6ff; }
+.cfg-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+tr.diff td { color: #d29922; }
 .log-w { color: #d29922; }
 .log-e { color: #f85149; }
 #help-pop { position: fixed; inset: 0; background: #000a; display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
@@ -227,7 +229,14 @@ tr[data-help] td:first-child::after { content: ' ⓘ'; color: #58a6ff; }
   <details class="card" id="bms-cfg" ontoggle="if (this.open) loadBmsSettings()">
     <summary class="section-title">Настройки BMS (только чтение)</summary>
     <div class="hint">Нажмите на строку, чтобы прочитать пояснение.</div>
+    <div id="bms-cfg-cmp" class="hint"></div>
     <div id="bms-cfg-body" onclick="showHelp(event)"></div>
+    <div class="cfg-btns">
+      <button class="btn sm" id="btn-cfg-save" onclick="saveBmsSettings()" disabled>Сохранить в файл</button>
+      <button class="btn sm" id="btn-cfg-cmp" onclick="document.getElementById('cfg-file').click()" disabled>Сравнить с файлом</button>
+      <button class="btn sm danger" id="btn-cfg-nocmp" onclick="setBmsCompare(null)" hidden>Убрать сравнение</button>
+      <input type="file" id="cfg-file" accept=".json,application/json" onchange="openBmsFile(this)" hidden>
+    </div>
     <div class="hint">Читаются из BMS при подключении к ней. Изменить их с этой страницы нельзя.</div>
   </details>
 
@@ -586,11 +595,18 @@ function applyData(data) {
     'T2 '  + fmt(d.temp2/10,1)   + '°C<br>' +
     'MOS ' + fmt(d.temp_mos/10,1) + '°C';
 
-  /* Тревоги BMS: блок виден, только пока есть хоть одна */
+  /* Выключенные ключи самой BMS и тревоги: блок виден, только пока есть что показать.
+   * Выключенный только заряд — обычное состояние после полного заряда, поэтому он жёлтый. */
+  const chargeOff = d.charge_mos === 0;
+  const dischargeOff = d.discharge_mos === 0;
   const alarms = BMS_ALARMS.filter((name, i) => name && (d.errors & (1 << i)));
+  const lines = alarms.map(a => '⚠ ' + a);
+  if (chargeOff) lines.push(`<span class="log-w">BMS отключила заряд.${dischargeOff ? '' : ' Разряд доступен.'}</span>`);
+  if (dischargeOff) lines.push(`BMS отключила разряд.${chargeOff ? '' : ' Заряд доступен.'}`);
   const alarmsEl = document.getElementById('alarms');
-  alarmsEl.style.display = alarms.length ? '' : 'none';
-  alarmsEl.innerHTML = alarms.map(a => '⚠ ' + a).join('<br>');
+  alarmsEl.style.display = lines.length ? '' : 'none';
+  alarmsEl.style.borderColor = dischargeOff || alarms.length ? '#f85149' : '#d29922';
+  alarmsEl.innerHTML = lines.join('<br>');
 
   /* Балансир: переключатель из настроек BMS, работает ли он сейчас и каким током */
   const balOn = d.balancer_enabled < 0 ? '?' : d.balancer_enabled ? 'да' : 'нет';
@@ -729,25 +745,96 @@ function showHelp(e) {
   document.getElementById('help-pop').style.display = 'flex';
 }
 
+let bmsCfg = null;     // настройки этой платы
+let bmsCmp = null;     // { name, settings } из файла для сравнения
+
 function loadBmsSettings() {
   const body = document.getElementById('bms-cfg-body');
+  const ready = c => {
+    bmsCfg = c;
+    document.getElementById('btn-cfg-save').disabled = !c;
+    document.getElementById('btn-cfg-cmp').disabled = !c;
+  };
   fetch('/api/bms_settings').then(r => r.json()).then(c => {
-    if (!c.valid) { body.textContent = 'Настройки от BMS пока не получены'; return; }
-    const head = t => `<tr><th colspan="2">${t}</th></tr>`;
-    const row = (key, k, v) => `<tr data-help="${key}"><td>${k}</td><td>${v}</td></tr>`;
-    const onOff = v => v ? 'вкл' : 'выкл';
-    let html = '';
-    BMS_CFG.forEach(([title, fields]) => {
-      html += head(title);
-      fields.forEach(([key, label, div, dec, unit]) => {
-        html += row(key, label, div ? fmt(c[key] / div, dec) + ' ' + unit : onOff(c[key]));
-      });
-    });
-    html += head('Флаги') + BMS_FLAGS.map(([bit, label]) => row('f' + bit, label, onOff(c.flags & (1 << bit)))).join('');
-    html += head('Поправка сопротивления проводов (задана в BMS)') +
-      c.wire.slice(0, Math.min(c.cells, 8)).map((v, i) => row('wire', 'Ячейка ' + (i + 1), fmt(v / 1000, 3) + ' mΩ')).join('');
-    body.innerHTML = '<table>' + html + '</table>';
-  }).catch(() => { body.textContent = 'Не удалось прочитать настройки'; });
+    if (!c.valid) { ready(null); body.textContent = 'Настройки от BMS пока не получены'; return; }
+    ready(c);
+    renderBmsSettings();
+  }).catch(() => { ready(null); body.textContent = 'Не удалось прочитать настройки'; });
+}
+
+/* Строки таблицы: { head } или { key, label, val(настройки) -> текст }.
+ * val принимает настройки параметром: одно и то же описание строки работает и для этой платы,
+ * и для настроек из файла. cells — сколько строк поправки проводов показать. */
+function bmsRows(cells) {
+  const num = (v, dec, unit) => Number.isFinite(v) ? fmt(v, dec) + ' ' + unit : '—';
+  const onOff = v => v === undefined ? '—' : v ? 'вкл' : 'выкл';
+  const rows = [];
+  BMS_CFG.forEach(([title, fields]) => {
+    rows.push({ head: title });
+    fields.forEach(([key, label, div, dec, unit]) => rows.push({ key, label,
+      val: c => div ? num(c[key] / div, dec, unit) : onOff(c[key]) }));
+  });
+  rows.push({ head: 'Флаги' });
+  BMS_FLAGS.forEach(([bit, label]) => rows.push({ key: 'f' + bit, label,
+    val: c => onOff(c.flags & (1 << bit)) }));
+  rows.push({ head: 'Поправка сопротивления проводов (задана в BMS)' });
+  for (let i = 0; i < cells; i++) rows.push({ key: 'wire', label: 'Ячейка ' + (i + 1),
+    val: c => i < c.cells ? num(c.wire[i] / 1000, 3, 'mΩ') : '—' });
+  return rows;
+}
+
+/* Рисует таблицу; при загруженном файле добавляет вторую колонку значений. Сравниваются
+ * отформатированные тексты: различие есть тогда, когда его видно на странице. */
+function renderBmsSettings() {
+  const other = bmsCmp && bmsCmp.settings;
+  const cells = Math.min(Math.max(bmsCfg.cells, other ? other.cells : 0), 8);
+  let diffs = 0;
+  const html = bmsRows(cells).map(r => {
+    if (r.head) return `<tr><th colspan="${other ? 3 : 2}">${r.head}</th></tr>`;
+    const a = r.val(bmsCfg), b = other ? r.val(other) : null;
+    const diff = other && a !== b;
+    if (diff) diffs++;
+    return `<tr data-help="${r.key}"${diff ? ' class="diff"' : ''}><td>${r.label}</td><td>${a}</td>${other ? `<td>${b}</td>` : ''}</tr>`;
+  }).join('');
+  const cols = other ? '<tr><th></th><th>Эта плата</th><th>Из файла</th></tr>' : '';
+  document.getElementById('bms-cfg-body').innerHTML = '<table>' + cols + html + '</table>';
+  /* Имя файла вставляется как текст, не как разметка */
+  document.getElementById('bms-cfg-cmp').textContent =
+    other ? `Сравнение с файлом ${bmsCmp.name}. ` + (diffs ? `Различий: ${diffs}, они выделены жёлтым.` : 'Различий нет.') : '';
+  document.getElementById('btn-cfg-nocmp').hidden = !other;
+}
+
+function setBmsCompare(cmp) {
+  bmsCmp = cmp;
+  renderBmsSettings();
+}
+
+/* Файл — это ответ /api/bms_settings как есть (значения в единицах протокола), чтобы его
+ * можно было сравнить с настройками другой платы. Обратно в BMS он не загружается.
+ * В имени — адрес платы и дата, чтобы файлы разных плат не путались. */
+function saveBmsSettings() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(bmsCfg, null, 2)], { type: 'application/json' }));
+  a.download = `bms_${location.host.replace(/[^\w.-]/g, '_')}_${date}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* Файл разбирается в браузере и на плату не отправляется */
+function openBmsFile(input) {
+  const file = input.files[0];
+  input.value = '';   // чтобы тот же файл можно было выбрать снова
+  if (!file) return;
+  file.text().then(text => {
+    const c = JSON.parse(text);
+    if (!c || !Number.isInteger(c.cells) || !Array.isArray(c.wire)) throw new Error('format');
+    setBmsCompare({ name: file.name, settings: c });
+  }).catch(() => {
+    setBmsCompare(null);
+    document.getElementById('bms-cfg-cmp').textContent = 'Это не файл настроек BMS';
+  });
 }
 
 function loadSettings() {
